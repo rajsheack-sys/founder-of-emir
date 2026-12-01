@@ -1,0 +1,279 @@
+name: Build Founder Of Emir
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Create project
+        run: |
+          P=app/src/main/java/com/light/callfortress
+          mkdir -p $P
+
+          R=app/src/main/res
+          ICON=$(ls icon.png icon.jpg icon.jpeg 2>/dev/null | head -n 1 || true)
+          if [ -n "$ICON" ]; then
+            mkdir -p $R/drawable-nodpi
+            convert "$ICON" -resize '512x512^' -gravity center -extent 512x512 PNG32:$R/drawable-nodpi/app_icon.png
+          else
+            mkdir -p $R/drawable
+            echo '<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval"><solid android:color="#1B7D46"/><size android:width="48dp" android:height="48dp"/></shape>' > $R/drawable/app_icon.xml
+          fi
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = 'CallFortress'
+          include ':app'
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+              namespace 'com.light.callfortress'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.light.callfortress'
+                  minSdk 29
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.READ_CONTACTS"/>
+            <application android:label="Founder Of Emir" android:icon="@drawable/app_icon" android:allowBackup="false"
+                android:theme="@android:style/Theme.Material.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+              <service android:name=".BlockService" android:exported="true"
+                  android:permission="android.permission.BIND_SCREENING_SERVICE">
+                <intent-filter>
+                  <action android:name="android.telecom.CallScreeningService"/>
+                </intent-filter>
+              </service>
+            </application>
+          </manifest>
+          EOF
+
+          cat > $P/BlockService.java <<'EOF'
+          package com.light.callfortress;
+
+          import android.Manifest;
+          import android.content.SharedPreferences;
+          import android.database.Cursor;
+          import android.net.Uri;
+          import android.provider.ContactsContract.PhoneLookup;
+          import android.telecom.Call;
+          import android.telecom.CallScreeningService;
+
+          public class BlockService extends CallScreeningService {
+              @Override
+              public void onScreenCall(Call.Details d) {
+                  if (d.getCallDirection() != Call.Details.DIRECTION_INCOMING) return;
+                  SharedPreferences p = getSharedPreferences("data", MODE_PRIVATE);
+                  Uri h = d.getHandle();
+                  String n = h == null ? "" : h.getSchemeSpecificPart();
+                  if (n == null) n = "";
+                  boolean block;
+                  if (n.trim().isEmpty()) block = p.getBoolean("hidden", true);
+                  else block = p.getBoolean("unsaved", true) && !official(n) && !saved(n);
+
+                  CallResponse.Builder r = new CallResponse.Builder();
+                  if (block) r.setDisallowCall(true).setRejectCall(true).setSkipNotification(true);
+                  respondToCall(d, r.build());
+
+                  if (block) {
+                      String line = System.currentTimeMillis() + "|" + (n.isEmpty() ? "Hidden number" : n);
+                      String[] all = (line + "\n" + p.getString("log", "")).split("\n");
+                      StringBuilder s = new StringBuilder();
+                      for (int i = 0; i < all.length && i < 500; i++) s.append(all[i]).append('\n');
+                      p.edit().putString("log", s.toString()).apply();
+                  }
+              }
+
+              // Indian 140 / 1600 / 1601 series are allowed
+              private boolean official(String n) {
+                  String x = n.replaceAll("[^0-9+]", "");
+                  if (x.startsWith("+91")) x = x.substring(3);
+                  return x.length() >= 10 && x.matches("(140|1600|1601)[0-9]+");
+              }
+
+              private boolean saved(String n) {
+                  if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != 0) return false;
+                  Uri u = Uri.withAppendedPath(PhoneLookup.CONTENT_FILTER_URI, Uri.encode(n));
+                  try (Cursor c = getContentResolver().query(u, new String[]{PhoneLookup._ID}, null, null, null)) {
+                      return c == null || c.getCount() > 0;
+                  } catch (Exception e) {
+                      return true;
+                  }
+              }
+          }
+          EOF
+
+          cat > $P/MainActivity.java <<'EOF'
+          package com.light.callfortress;
+
+          import android.Manifest;
+          import android.app.Activity;
+          import android.app.AlertDialog;
+          import android.app.role.RoleManager;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.graphics.Color;
+          import android.graphics.drawable.GradientDrawable;
+          import android.os.Bundle;
+          import android.view.Gravity;
+          import android.widget.*;
+          import java.text.SimpleDateFormat;
+          import java.util.*;
+
+          public class MainActivity extends Activity {
+              int tab = 0;
+              SharedPreferences p;
+              LinearLayout body;
+
+              @Override
+              public void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  p = getSharedPreferences("data", MODE_PRIVATE);
+              }
+
+              @Override
+              public void onResume() { super.onResume(); render(); }
+
+              @Override
+              public void onRequestPermissionsResult(int c, String[] a, int[] g) { render(); }
+
+              void render() {
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setBackgroundColor(Color.rgb(16, 20, 28));
+                  root.setPadding(36, 36, 36, 20);
+                  root.addView(text("Founder Of Emir", 24));
+                  body = new LinearLayout(this);
+                  body.setOrientation(LinearLayout.VERTICAL);
+                  ScrollView sv = new ScrollView(this);
+                  sv.addView(body);
+                  root.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1));
+                  LinearLayout nav = new LinearLayout(this);
+                  String[] names = {"Home", "Numbers", "History"};
+                  for (int i = 0; i < 3; i++) {
+                      final int t = i;
+                      Button x = new Button(this);
+                      x.setText(names[i]);
+                      x.setTextColor(tab == i ? Color.GREEN : Color.WHITE);
+                      x.setOnClickListener(v -> { tab = t; render(); });
+                      nav.addView(x, new LinearLayout.LayoutParams(0, -2, 1));
+                  }
+                  root.addView(nav);
+                  setContentView(root);
+                  if (tab == 0) home(); else list();
+              }
+
+              void home() {
+                  RoleManager rm = getSystemService(RoleManager.class);
+                  boolean perm = checkSelfPermission(Manifest.permission.READ_CONTACTS) == 0;
+                  boolean role = rm.isRoleHeld(RoleManager.ROLE_CALL_SCREENING);
+                  boolean a = p.getBoolean("unsaved", true), h = p.getBoolean("hidden", true);
+                  String s;
+                  int color;
+                  if (!perm || !role) { s = "SETUP NEEDED"; color = Color.rgb(176, 116, 0); }
+                  else if (a && h) { s = "FULL PROTECTION ON"; color = Color.rgb(27, 125, 70); }
+                  else if (a || h) { s = "PARTIAL PROTECTION"; color = Color.rgb(176, 116, 0); }
+                  else { s = "PROTECTION OFF"; color = Color.rgb(170, 40, 40); }
+                  card(s, color).setGravity(Gravity.CENTER);
+                  if (!perm || !role) {
+                      Button x = new Button(this);
+                      x.setText(!perm ? "Allow contacts" : "Set as screening app");
+                      x.setOnClickListener(v -> {
+                          if (!perm) requestPermissions(new String[]{Manifest.permission.READ_CONTACTS}, 1);
+                          else startActivityForResult(rm.createRequestRoleIntent(RoleManager.ROLE_CALL_SCREENING), 2);
+                      });
+                      body.addView(x);
+                  }
+                  toggle("Block unsaved numbers", "unsaved");
+                  toggle("Block hidden / private callers", "hidden");
+                  String log = p.getString("log", "").trim();
+                  card("Blocked calls: " + (log.isEmpty() ? 0 : log.split("\n").length), Color.rgb(35, 43, 58));
+              }
+
+              void toggle(String label, String key) {
+                  Switch w = new Switch(this);
+                  w.setText(label);
+                  w.setTextSize(17);
+                  w.setTextColor(Color.WHITE);
+                  w.setPadding(0, 40, 0, 20);
+                  w.setChecked(p.getBoolean(key, true));
+                  w.setOnCheckedChangeListener((v, on) -> { p.edit().putBoolean(key, on).apply(); render(); });
+                  body.addView(w);
+              }
+
+              void list() {
+                  String log = p.getString("log", "").trim();
+                  if (log.isEmpty()) { card("No blocked calls yet", Color.rgb(35, 43, 58)); return; }
+                  SimpleDateFormat f = new SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.ENGLISH);
+                  LinkedHashMap<String, Integer> count = new LinkedHashMap<>();
+                  for (String line : log.split("\n")) {
+                      String[] x = line.split("\\|", 2);
+                      count.merge(x[1], 1, Integer::sum);
+                      if (tab == 2) card(x[1] + "\n" + f.format(new Date(Long.parseLong(x[0]))), Color.rgb(35, 43, 58));
+                  }
+                  if (tab == 1)
+                      for (Map.Entry<String, Integer> e : count.entrySet())
+                          card(e.getKey() + "\nBlocked " + e.getValue() + " time(s)", Color.rgb(35, 43, 58));
+                  if (tab == 2) {
+                      Button c = new Button(this);
+                      c.setText("Clear history");
+                      c.setOnClickListener(v -> new AlertDialog.Builder(this)
+                          .setMessage("Clear all history and numbers?")
+                          .setPositiveButton("Clear", (d, i) -> { p.edit().remove("log").apply(); render(); })
+                          .setNegativeButton("Cancel", null).show());
+                      body.addView(c, 0);
+                  }
+              }
+
+              TextView text(String s, int size) {
+                  TextView t = new TextView(this);
+                  t.setText(s);
+                  t.setTextSize(size);
+                  t.setTextColor(Color.WHITE);
+                  t.setPadding(30, 30, 30, 30);
+                  return t;
+              }
+
+              TextView card(String s, int color) {
+                  TextView t = text(s, 18);
+                  GradientDrawable g = new GradientDrawable();
+                  g.setColor(color);
+                  g.setCornerRadius(30);
+                  t.setBackground(g);
+                  LinearLayout.LayoutParams l = new LinearLayout.LayoutParams(-1, -2);
+                  l.setMargins(0, 18, 0, 0);
+                  body.addView(t, l);
+                  return t;
+              }
+          }
+          EOF
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FounderOfEmir-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
+          
