@@ -7,13 +7,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
+
+      - name: Install ImageMagick
+        run: sudo apt-get update && sudo apt-get install -y imagemagick
+
       - name: Create project
         run: |
           P=app/src/main/java/com/light/callfortress
@@ -36,6 +42,11 @@ jobs:
           include ':app'
           EOF
 
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2g
+          android.useAndroidX=false
+          EOF
+
           cat > app/build.gradle <<'EOF'
           plugins { id 'com.android.application' version '8.5.2' }
           android {
@@ -47,6 +58,10 @@ jobs:
                   targetSdk 34
                   versionCode 1
                   versionName '1.0'
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
               }
           }
           EOF
@@ -95,7 +110,7 @@ jobs:
                   if (n.trim().isEmpty()) block = p.getBoolean("hidden", true);
                   else block = p.getBoolean("unsaved", true) && !official(n) && !saved(n);
 
-                  CallResponse.Builder r = new CallResponse.Builder();
+                  CallScreeningService.CallResponse.Builder r = new CallScreeningService.CallResponse.Builder();
                   if (block) r.setDisallowCall(true).setRejectCall(true).setSkipNotification(true);
                   respondToCall(d, r.build());
 
@@ -134,7 +149,6 @@ jobs:
           import android.app.Activity;
           import android.app.AlertDialog;
           import android.app.role.RoleManager;
-          import android.content.Intent;
           import android.content.SharedPreferences;
           import android.graphics.Color;
           import android.graphics.drawable.GradientDrawable;
@@ -188,9 +202,9 @@ jobs:
               }
 
               void home() {
-                  RoleManager rm = getSystemService(RoleManager.class);
-                  boolean perm = checkSelfPermission(Manifest.permission.READ_CONTACTS) == 0;
-                  boolean role = rm.isRoleHeld(RoleManager.ROLE_CALL_SCREENING);
+                  final RoleManager rm = getSystemService(RoleManager.class);
+                  final boolean perm = checkSelfPermission(Manifest.permission.READ_CONTACTS) == 0;
+                  final boolean role = rm.isRoleHeld(RoleManager.ROLE_CALL_SCREENING);
                   boolean a = p.getBoolean("unsaved", true), h = p.getBoolean("hidden", true);
                   String s;
                   int color;
@@ -232,6 +246,7 @@ jobs:
                   LinkedHashMap<String, Integer> count = new LinkedHashMap<>();
                   for (String line : log.split("\n")) {
                       String[] x = line.split("\\|", 2);
+                      if (x.length < 2) continue;
                       count.merge(x[1], 1, Integer::sum);
                       if (tab == 2) card(x[1] + "\n" + f.format(new Date(Long.parseLong(x[0]))), Color.rgb(35, 43, 58));
                   }
@@ -241,7 +256,7 @@ jobs:
                   if (tab == 2) {
                       Button c = new Button(this);
                       c.setText("Clear history");
-                      c.setOnClickListener(v -> new AlertDialog.Builder(this)
+                      c.setOnClickListener(v -> new AlertDialog.Builder(MainActivity.this)
                           .setMessage("Clear all history and numbers?")
                           .setPositiveButton("Clear", (d, i) -> { p.edit().remove("log").apply(); render(); })
                           .setNegativeButton("Cancel", null).show());
@@ -271,9 +286,19 @@ jobs:
               }
           }
           EOF
-      - run: gradle assembleDebug
+
+      - name: Build APK
+        run: gradle assembleDebug --stacktrace --no-daemon
+
       - uses: actions/upload-artifact@v4
         with:
           name: FounderOfEmir-APK
           path: app/build/outputs/apk/debug/app-debug.apk
-          
+
+      - name: Upload build reports (only if build fails)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-reports
+          path: app/build/reports
+          if-no-files-found: ignore
